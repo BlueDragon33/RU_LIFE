@@ -56,7 +56,7 @@ const sig=async(k,id,nonce)=>Buffer.from(await crypto.subtle.sign({name:'ECDSA',
 
 test('guide: actual local Workerd D1, canonical migrations, shared registry, crypto, batch and races', {timeout:90000}, async t=>{
  const mf=new Miniflare({
-  compatibilityDate:'2026-09-10',compatibilityFlags:['nodejs_compat'],
+  compatibilityDate:'2026-05-22',compatibilityFlags:['nodejs_compat'],
   modules:[
    {type:'ESModule',path:'guide-test-worker.mjs',contents:worker},
    {type:'ESModule',path:'guide-scope.server.mjs',contents:read('lib/guide-scope.server.mjs')},
