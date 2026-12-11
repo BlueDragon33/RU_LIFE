@@ -1,5 +1,6 @@
 export type ControlRole = "viewer" | "reviewer" | "publisher" | "owner";
 import { readRuLifeAutomation } from "./device-automation.server";
+import { GUIDE_DEVICE_LIMIT } from "./guide-scope.server.mjs";
 export type RuDeviceStatus = "pending" | "approved" | "blocked";
 export type RuDeviceClass = "computer" | "phone" | "tablet" | "unknown";
 
@@ -211,7 +212,7 @@ async function audit(actor: string, action: string, target: string, detail: Reco
     .bind(text(actor, 160) || "system", text(action, 120), text(target, 200), JSON.stringify(detail)).run();
 }
 
-export async function registerRuLifeDevice(publicKey: unknown, profileValue: unknown, guideOnly = false) {
+export async function registerRuLifeDevice(publicKey: unknown, profileValue: unknown, guideOnly = false, guideNow = Date.now()) {
   const key = publicKeyShape(publicKey);
   const serialized = canonicalKey(key);
   const deviceId = await sha256(serialized);
@@ -249,13 +250,13 @@ export async function registerRuLifeDevice(publicKey: unknown, profileValue: unk
     ).run();
   } else {
     const deviceCode = displayCodeFor(deviceId);
-    await database.prepare(
+    const insertDevice = database.prepare(
       `INSERT INTO ru_life_devices
         (device_id, display_code, public_key_jwk, detected_device_class, device_class, classification_confidence,
          classification_source, os_name, browser_name, model_hint, screen, profile_json,
          status, user_name, user_code, approved_at, approved_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-         CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END, ?)`,
+       ${guideOnly ? 'SELECT' : 'VALUES ('} ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END, ?${guideOnly ? ` WHERE EXISTS(SELECT 1 FROM ru_life_guide_links WHERE id='prepare' AND enabled=1 AND expires_at>?) AND (SELECT COUNT(*) FROM ru_life_guide_grants WHERE link_id='prepare')<? ON CONFLICT(device_id) DO NOTHING` : ')'}`,
     ).bind(
       deviceId,
       deviceCode,
@@ -274,7 +275,20 @@ export async function registerRuLifeDevice(publicKey: unknown, profileValue: unk
       autoApprove ? deviceCode : null,
       autoApprove ? 1 : 0,
       autoApprove ? "automatic-rule" : null,
-    ).run();
+      ...(guideOnly ? [guideNow, GUIDE_DEVICE_LIMIT] : []),
+    );
+    if (guideOnly) {
+      // Same transaction: no orphan HN row if the link closes, capacity fills or audit fails.
+      await database.batch([
+        insertDevice,
+        database.prepare("INSERT INTO ru_life_audit_log(actor,action,target,detail_json) SELECT 'system','device_registered',?,? WHERE changes()=1").bind(deviceId,JSON.stringify({deviceCode,detectedDeviceClass:classification.deviceClass})),
+        database.prepare("INSERT OR IGNORE INTO ru_life_guide_grants(device_id,link_id,state,last_seen_at) SELECT d.device_id,l.id,'pending',? FROM ru_life_devices d CROSS JOIN ru_life_guide_links l WHERE d.device_id=? AND d.status<>'blocked' AND l.id='prepare' AND l.enabled=1 AND l.expires_at>? AND (SELECT COUNT(*) FROM ru_life_guide_grants WHERE link_id=l.id)<?").bind(guideNow,deviceId,guideNow,GUIDE_DEVICE_LIMIT),
+      ]);
+      const row = await deviceRow(deviceId);
+      if (!row) throw new RuLifeAccessError("Cẩm nang chưa nhận thêm thiết bị.",429,"GUIDE_ADMISSION_LIMIT");
+      return publicDevice(row);
+    }
+    await insertDevice.run();
     await audit("system", "device_registered", deviceId, {
       deviceCode: displayCodeFor(deviceId),
       detectedDeviceClass: classification.deviceClass,

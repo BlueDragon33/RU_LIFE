@@ -143,4 +143,38 @@ test('guide: actual local Workerd D1, canonical migrations, shared registry, cry
   assert.equal(await ok('read',{token:newToken}),null);
   assert.equal((await query('SELECT COUNT(*) n FROM ru_life_sessions WHERE device_id=?',id)).n,0);
  });
+ await t.test('bounded sessions: replacement, expired pruning, preserved device last seen',async()=>{
+  const issue=async(at)=>{const {challenge}=await ok('challenge',{id,now:at});return ok('authorize',{id,challenge,signature:await sig(pair,id,challenge),now:at})};
+  const old=await issue(now),fresh=await issue(now+1);
+  assert.equal(await ok('read',{token:old,now:now+1}),null);
+  assert.equal((await query('SELECT COUNT(*) n FROM ru_life_guide_sessions WHERE device_id=?',id)).n,1);
+  assert.ok(await ok('read',{token:fresh,now:now+60002}));
+  assert.equal((await query('SELECT last_seen_at FROM ru_life_guide_grants WHERE device_id=?',id)).last_seen_at,now+60002);
+  await issue(now+900003);
+  assert.equal(await ok('read',{token:fresh,now:now+900003}),null);
+  assert.equal((await query('SELECT COUNT(*) n FROM ru_life_guide_sessions WHERE device_id=?',id)).n,1);
+ });
+ await t.test('admission ceiling: concurrent final-slot requests do not create orphan HN devices',async()=>{
+  // Fill 198 additional slots with synthetic rows; do not invoke external services.
+  for(let i=1;i<=198;i+=20){
+   const entries=[];
+   for(let j=i;j<=Math.min(i+19,198);j++){
+    const d=j.toString(16).padStart(64,'f');
+    entries.push(db.prepare("INSERT INTO ru_life_devices(device_id,display_code,public_key_jwk) VALUES(?,?,?)").bind(d,'HN-fixture-'+j,'{}'));
+    entries.push(db.prepare("INSERT INTO ru_life_guide_grants VALUES(?,'prepare','pending',1,?)").bind(d,now));
+   }
+   await db.batch(entries);
+  }
+  const keyA=await publicKey(await keys()),keyB=await publicKey(await keys());
+  const before=(await query('SELECT COUNT(*) n FROM ru_life_devices')).n;
+  const rs=await Promise.all([call('register',{key:keyA}),call('register',{key:keyB})]);
+  assert.equal(rs.filter(r=>r.status===200).length,1,JSON.stringify(rs));
+  assert.equal(rs.find(r=>r.status!==200).code,'GUIDE_ADMISSION_LIMIT');
+  assert.equal((await query('SELECT COUNT(*) n FROM ru_life_guide_grants')).n,200);
+  assert.equal((await query('SELECT COUNT(*) n FROM ru_life_devices')).n,before+1);
+  assert.equal((await ok('register',{key})).deviceId,id);
+  const legacy=await ok('legacy-register',{key:await publicKey(await keys())});
+  assert.equal(legacy.status,'approved');
+ });
+
 });
