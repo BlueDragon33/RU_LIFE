@@ -211,7 +211,7 @@ async function audit(actor: string, action: string, target: string, detail: Reco
     .bind(text(actor, 160) || "system", text(action, 120), text(target, 200), JSON.stringify(detail)).run();
 }
 
-export async function registerRuLifeDevice(publicKey: unknown, profileValue: unknown) {
+export async function registerRuLifeDevice(publicKey: unknown, profileValue: unknown, guideOnly = false) {
   const key = publicKeyShape(publicKey);
   const serialized = canonicalKey(key);
   const deviceId = await sha256(serialized);
@@ -219,8 +219,9 @@ export async function registerRuLifeDevice(publicKey: unknown, profileValue: unk
   const profile = classification.profile;
   const database = await getRuLifeDatabase();
   const existing = await deviceRow(deviceId);
-  const automation = !existing ? await readRuLifeAutomation() : { autoApproveDevices: false };
-  const autoApprove = !existing && automation.autoApproveDevices;
+  if (guideOnly && existing) return publicDevice(existing);
+  const automation = !existing && !guideOnly ? await readRuLifeAutomation() : { autoApproveDevices: false };
+  const autoApprove = !guideOnly && !existing && automation.autoApproveDevices;
   const osName = text(profile.osName, 80) || null;
   const browserName = text(profile.browserName, 80) || null;
   const modelHint = text(profile.modelHint, 100) || null;
