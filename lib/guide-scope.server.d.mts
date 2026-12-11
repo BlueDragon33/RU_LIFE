@@ -1,4 +1,4 @@
-export const GUIDE_DEVICE_LIMIT: number;
+export declare const GUIDE_DEVICE_LIMIT: number;
 export class GuideError extends Error { status:number; code:string; constructor(status:number,code:string); }
 export function registerGuide(db:D1Database,register:(key:unknown,profile:unknown,guideOnly:boolean,now?:number)=>Promise<{deviceId:string;deviceCode:string;status:string}>,publicKey:unknown,profile:unknown,now?:number):Promise<{deviceId:string;deviceCode:string;state:string}>;
 export function challengeGuide(db:D1Database,id:string,now?:number):Promise<{challenge:string;expiresAt:number}>;

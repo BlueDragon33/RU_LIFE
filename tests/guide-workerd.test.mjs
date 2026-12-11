@@ -177,4 +177,28 @@ test('guide: actual local Workerd D1, canonical migrations, shared registry, cry
   assert.equal(legacy.status,'approved');
  });
 
+ await t.test('concurrent session ceiling: one final slot; replacement at full capacity is allowed',async()=>{
+  // The preceding case seeded 198 pending devices. Use 18 as approved fixture sessions.
+  for(let i=1;i<=18;i++){
+   const d=i.toString(16).padStart(64,'f');
+   await db.batch([db.prepare("UPDATE ru_life_guide_grants SET state='approved' WHERE device_id=?").bind(d),db.prepare("INSERT INTO ru_life_guide_sessions VALUES(?,?,'prepare',1,4,?,?)").bind('fixture-session-'+i,d,now+3600000,now)]);
+  }
+  const last=await ok('register',{key});assert.equal(last.deviceId,id);
+  const second=await keys(),secondKey=await publicKey(second);
+  // Convert one pending fixture device to a real key-bearing device without adding capacity.
+  const seeded='19'.padStart(64,'f');
+  await db.prepare('DELETE FROM ru_life_devices WHERE device_id=?').bind(seeded).run();
+  const d=await ok('register',{key:secondKey});await admin(command('approve',1,{deviceId:d.deviceId}));
+  const third=await keys(),thirdKey=await publicKey(third);
+  await db.prepare('DELETE FROM ru_life_devices WHERE device_id=?').bind('1a'.padStart(64,'f')).run();
+  const e=await ok('register',{key:thirdKey});await admin(command('approve',1,{deviceId:e.deviceId}));
+  const getProof=async (d,k)=>{const {challenge}=await ok('challenge',{id:d.deviceId,now:now+900010});return {id:d.deviceId,challenge,signature:await sig(k,d.deviceId,challenge),now:now+900010}};
+  const proofs=await Promise.all([getProof(d,second),getProof(e,third)]);
+  const result=await Promise.all(proofs.map(p=>call('authorize',p)));
+  assert.equal(result.filter(x=>x.status===200).length,1,JSON.stringify(result));assert.equal(result.find(x=>x.status!==200).code,'GUIDE_SESSION_LIMIT');
+  const winner=result[0].status===200?d:e,k=result[0].status===200?second:third;
+  const fresh=await ok('authorize',await getProof(winner,k));
+  assert.ok(await ok('read',{token:fresh,now:now+900010}));
+ });
+
 });
